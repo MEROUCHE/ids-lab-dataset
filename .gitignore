@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+pcaps/
+*.pcap
+*.pcapng
+models/
+*.joblib
+alerts.csv
+.vscode/
