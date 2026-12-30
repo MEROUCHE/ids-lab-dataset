@@ -1,0 +1,124 @@
+"""Live IDS loop: watch a directory for finished pcaps, extract flows with
+NFStream, score them with the saved Random Forest, and append flagged flows
+to an alert log.
+
+Run this on the machine doing the capture (Linux; NFStream's native engine
+is unreliable on Windows). Pair it with a capture process writing rotating
+pcaps into WATCH_DIR, e.g.:
+
+    sudo tcpdump -i enp0s3 -G 30 -w /var/log/ids/capture-%Y%m%d-%H%M%S.pcap
+
+Usage:
+    python watch_and_score.py --watch-dir /var/log/ids --model ../models/rf_lab_final.joblib \
+        --features ../models/lab_feature_cols.json --alerts ../alerts.csv
+
+Press Ctrl+C to stop.
+"""
+import argparse
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import joblib
+import pandas as pd
+from nfstream import NFStreamer
+
+ID_COLS = ["src_ip", "src_port", "dst_ip", "dst_port", "protocol"]
+
+# A file is only processed once it hasn't been modified for this long,
+# so we don't read a pcap tcpdump is still actively writing.
+QUIET_SECONDS = 5
+POLL_SECONDS = 5
+
+
+def is_ready(path: Path) -> bool:
+    age = time.time() - path.stat().st_mtime
+    return age >= QUIET_SECONDS
+
+
+def extract_flows(pcap: Path) -> pd.DataFrame:
+    return NFStreamer(source=str(pcap), statistical_analysis=True, n_dissections=0).to_pandas()
+
+
+def score(flows: pd.DataFrame, model, feature_cols: list[str]) -> pd.DataFrame:
+    missing = [c for c in feature_cols if c not in flows.columns]
+    if missing:
+        raise ValueError(f"flow data is missing expected columns: {missing}")
+
+    X = flows[feature_cols]
+    pred = model.predict(X)
+    proba = model.predict_proba(X)[:, 1]
+
+    out = flows[[c for c in ID_COLS if c in flows.columns]].copy()
+    out["predicted_attack"] = pred
+    out["score"] = proba
+    return out
+
+
+def append_alerts(scored: pd.DataFrame, pcap_name: str, alerts_path: Path) -> int:
+    flagged = scored[scored["predicted_attack"] == 1].copy()
+    if flagged.empty:
+        return 0
+
+    flagged.insert(0, "detected_at", pd.Timestamp.utcnow().isoformat())
+    flagged.insert(1, "source_pcap", pcap_name)
+
+    header_needed = not alerts_path.exists()
+    flagged.to_csv(alerts_path, mode="a", header=header_needed, index=False)
+    return len(flagged)
+
+
+def process_one(pcap: Path, model, feature_cols: list[str], alerts_path: Path, processed_dir: Path) -> None:
+    try:
+        flows = extract_flows(pcap)
+    except Exception as e:
+        print(f"[!] failed to extract {pcap.name}: {e}", file=sys.stderr)
+        return
+
+    if flows.empty:
+        print(f"[.] {pcap.name}: 0 flows")
+    else:
+        scored = score(flows, model, feature_cols)
+        n_alerts = append_alerts(scored, pcap.name, alerts_path)
+        print(f"[.] {pcap.name}: {len(flows)} flows, {n_alerts} flagged "
+              f"({scored['predicted_attack'].mean():.1%} attack rate)")
+
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(pcap), str(processed_dir / pcap.name))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--watch-dir", required=True, help="directory where rotating pcaps are written")
+    ap.add_argument("--model", required=True, help="path to the saved .joblib model")
+    ap.add_argument("--features", required=True, help="path to the feature_cols .json used to train the model")
+    ap.add_argument("--alerts", default="alerts.csv", help="path to the alert log CSV (appended to)")
+    ap.add_argument("--processed-subdir", default="processed", help="subdirectory of watch-dir to move handled pcaps into")
+    args = ap.parse_args()
+
+    watch_dir = Path(args.watch_dir)
+    processed_dir = watch_dir / args.processed_subdir
+    alerts_path = Path(args.alerts)
+
+    model = joblib.load(args.model)
+    feature_cols = json.load(open(args.features))
+    print(f"loaded model with {len(feature_cols)} features, watching {watch_dir.resolve()}")
+
+    try:
+        while True:
+            pcaps = sorted(
+                p for p in watch_dir.glob("*.pcap")
+                if p.is_file() and is_ready(p)
+            )
+            for pcap in pcaps:
+                process_one(pcap, model, feature_cols, alerts_path, processed_dir)
+
+            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        print("\nstopped")
+
+
+if __name__ == "__main__":
+    main()
