@@ -29,13 +29,15 @@ ID_COLS = ["src_ip", "src_port", "dst_ip", "dst_port", "protocol"]
 
 # A file is only processed once it hasn't been modified for this long,
 # so we don't read a pcap tcpdump is still actively writing.
-QUIET_SECONDS = 5
+QUIET_SECONDS = 10
 POLL_SECONDS = 5
+MIN_SIZE_BYTES = 24  # a valid pcap has at least a 24-byte global header
 
 
 def is_ready(path: Path) -> bool:
-    age = time.time() - path.stat().st_mtime
-    return age >= QUIET_SECONDS
+    st = path.stat()
+    age = time.time() - st.st_mtime
+    return age >= QUIET_SECONDS and st.st_size >= MIN_SIZE_BYTES
 
 
 def extract_flows(pcap: Path) -> pd.DataFrame:
@@ -62,7 +64,7 @@ def append_alerts(scored: pd.DataFrame, pcap_name: str, alerts_path: Path) -> in
     if flagged.empty:
         return 0
 
-    flagged.insert(0, "detected_at", pd.Timestamp.utcnow().isoformat())
+    flagged.insert(0, "detected_at", pd.Timestamp.now("UTC").isoformat())
     flagged.insert(1, "source_pcap", pcap_name)
 
     header_needed = not alerts_path.exists()
@@ -70,14 +72,17 @@ def append_alerts(scored: pd.DataFrame, pcap_name: str, alerts_path: Path) -> in
     return len(flagged)
 
 
-def process_one(pcap: Path, model, feature_cols: list[str], alerts_path: Path, processed_dir: Path) -> None:
+def process_one(pcap: Path, model, feature_cols: list[str], alerts_path: Path, processed_dir: Path,
+                 failed_dir: Path) -> None:
     try:
         flows = extract_flows(pcap)
     except Exception as e:
-        print(f"[!] failed to extract {pcap.name}: {e}", file=sys.stderr)
+        print(f"[!] failed to extract {pcap.name}: {e} -- moving to failed/ (won't retry)", file=sys.stderr)
+        failed_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(pcap), str(failed_dir / pcap.name))
         return
 
-    if flows.empty:
+    if flows is None or flows.empty:
         print(f"[.] {pcap.name}: 0 flows")
     else:
         scored = score(flows, model, feature_cols)
@@ -100,6 +105,7 @@ def main() -> None:
 
     watch_dir = Path(args.watch_dir)
     processed_dir = watch_dir / args.processed_subdir
+    failed_dir = watch_dir / "failed"
     alerts_path = Path(args.alerts)
 
     model = joblib.load(args.model)
@@ -113,7 +119,7 @@ def main() -> None:
                 if p.is_file() and is_ready(p)
             )
             for pcap in pcaps:
-                process_one(pcap, model, feature_cols, alerts_path, processed_dir)
+                process_one(pcap, model, feature_cols, alerts_path, processed_dir, failed_dir)
 
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
