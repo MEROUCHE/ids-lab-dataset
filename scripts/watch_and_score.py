@@ -72,8 +72,20 @@ def append_alerts(scored: pd.DataFrame, pcap_name: str, alerts_path: Path) -> in
     return len(flagged)
 
 
+def append_window_log(window_log_path: Path, pcap_name: str, n_flows: int, n_flagged: int) -> None:
+    row = pd.DataFrame([{
+        "logged_at": pd.Timestamp.now("UTC").isoformat(),
+        "source_pcap": pcap_name,
+        "flows": n_flows,
+        "flagged": n_flagged,
+        "attack_rate": (n_flagged / n_flows) if n_flows else 0.0,
+    }])
+    header_needed = not window_log_path.exists()
+    row.to_csv(window_log_path, mode="a", header=header_needed, index=False)
+
+
 def process_one(pcap: Path, model, feature_cols: list[str], alerts_path: Path, processed_dir: Path,
-                 failed_dir: Path) -> None:
+                 failed_dir: Path, window_log_path: Path) -> None:
     try:
         flows = extract_flows(pcap)
     except Exception as e:
@@ -84,11 +96,13 @@ def process_one(pcap: Path, model, feature_cols: list[str], alerts_path: Path, p
 
     if flows is None or flows.empty:
         print(f"[.] {pcap.name}: 0 flows")
+        append_window_log(window_log_path, pcap.name, 0, 0)
     else:
         scored = score(flows, model, feature_cols)
         n_alerts = append_alerts(scored, pcap.name, alerts_path)
         print(f"[.] {pcap.name}: {len(flows)} flows, {n_alerts} flagged "
               f"({scored['predicted_attack'].mean():.1%} attack rate)")
+        append_window_log(window_log_path, pcap.name, len(flows), n_alerts)
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     shutil.move(str(pcap), str(processed_dir / pcap.name))
@@ -100,6 +114,9 @@ def main() -> None:
     ap.add_argument("--model", required=True, help="path to the saved .joblib model")
     ap.add_argument("--features", required=True, help="path to the feature_cols .json used to train the model")
     ap.add_argument("--alerts", default="alerts.csv", help="path to the alert log CSV (appended to)")
+    ap.add_argument("--window-log", default=None,
+                    help="path to a per-window stats CSV (appended to); defaults to alerts path with "
+                         "'_windows' inserted before the extension. Powers the dashboard's traffic-volume view.")
     ap.add_argument("--processed-subdir", default="processed", help="subdirectory of watch-dir to move handled pcaps into")
     args = ap.parse_args()
 
@@ -107,10 +124,14 @@ def main() -> None:
     processed_dir = watch_dir / args.processed_subdir
     failed_dir = watch_dir / "failed"
     alerts_path = Path(args.alerts)
+    window_log_path = Path(args.window_log) if args.window_log else alerts_path.with_name(
+        alerts_path.stem + "_windows" + alerts_path.suffix)
 
     model = joblib.load(args.model)
     feature_cols = json.load(open(args.features))
     print(f"loaded model with {len(feature_cols)} features, watching {watch_dir.resolve()}")
+    print(f"alerts -> {alerts_path.resolve()}")
+    print(f"window log -> {window_log_path.resolve()}")
 
     try:
         while True:
@@ -119,7 +140,7 @@ def main() -> None:
                 if p.is_file() and is_ready(p)
             )
             for pcap in pcaps:
-                process_one(pcap, model, feature_cols, alerts_path, processed_dir, failed_dir)
+                process_one(pcap, model, feature_cols, alerts_path, processed_dir, failed_dir, window_log_path)
 
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
