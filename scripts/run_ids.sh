@@ -103,8 +103,15 @@ echo "dashboard:         http://<this-machine-ip>:${DASHBOARD_PORT}"
 echo
 
 echo "[1/3] starting capture..."
+# "not host EXCLUDE_HOST" keeps out your own management traffic (e.g. the SSH
+# session you're running this from). "and not ip6" keeps out IPv6 control
+# traffic (DHCPv6-adjacent neighbor discovery, router solicitation, etc.):
+# the model was trained entirely on IPv4 TCP/UDP application traffic, so any
+# IPv6 or other non-IPv4 flow is guaranteed to be something it has never
+# seen and will be scored unreliably (see the project README's findings on
+# the DHCP and ICMPv6 false positives for why this scope was chosen).
 sudo tcpdump -i "$IFACE" -G "$ROTATE_SECONDS" -U -Z "$CAPTURE_USER" \
-  "not host $EXCLUDE_HOST" \
+  "not host $EXCLUDE_HOST and not ip6" \
   -w "$WATCH_DIR/capture-%Y%m%d-%H%M%S.pcap" \
   > "$WATCH_DIR/tcpdump.log" 2>&1 &
 PIDS+=($!)
