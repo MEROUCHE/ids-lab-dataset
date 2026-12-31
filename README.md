@@ -1,6 +1,6 @@
 # IDS on Lab-Captured Data (NFStream, Train = Deploy Extractor)
  
-A follow-up to a first attempt ([ML-Based-Network-Intrusion-Detection-IDS-A-Learning-Project](#)) that trained on the public **CIC-IDS2017** dataset and found the resulting model did not transfer to live traffic captured with a different flow extractor (NFStream vs. the tool used to build that dataset). This repo starts over with a different approach: **capture, extract, train and evaluate using the same tool (NFStream) throughout**, so there is no extractor mismatch to fight.
+A follow-up to a first attempt ([ML-Based-Network-Intrusion-Detection-IDS-A-Learning-Project](https://github.com/MEROUCHE/ML-Based-Network-Intrusion-Detection-IDS-A-Learning-Project)) that trained on the public **CIC-IDS2017** dataset and found the resulting model did not transfer to live traffic captured with a different flow extractor (NFStream vs. the tool used to build that dataset). This repo starts over with a different approach: **capture, extract, train and evaluate using the same tool (NFStream) throughout**, so there is no extractor mismatch to fight.
  
 > **Status:** first full training/evaluation pass complete on a small, self-collected lab dataset. See [Limitations](#limitations) before drawing conclusions, this is one isolated lab network, not a benchmark.
  
