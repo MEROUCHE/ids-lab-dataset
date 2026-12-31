@@ -67,10 +67,22 @@ for f in "$MODEL" "$FEATURES"; do
   fi
 done
 
+# Authenticate sudo clearly, up front, BEFORE anything is backgrounded --
+# a sudo prompt inside a backgrounded process has no clean way to reach
+# the user and will just time out (this is what was happening before).
+echo "this script needs sudo for tcpdump; you may be asked for your password now:"
+sudo -v
+
+# Keep the sudo timestamp refreshed in the background for the whole run,
+# so a long demo doesn't suddenly lose tcpdump partway through.
+( while true; do sudo -n true; sleep 60; done ) &
+SUDO_KEEPALIVE_PID=$!
+
 PIDS=()
 cleanup() {
   echo
   echo "stopping..."
+  kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
   for pid in "${PIDS[@]:-}"; do
     if kill -0 "$pid" 2>/dev/null; then
       sudo kill "$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
